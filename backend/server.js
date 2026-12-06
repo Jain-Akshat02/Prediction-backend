@@ -4,6 +4,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const bcrypt = require('bcryptjs');
+const User = require('./models/User');
 
 const app = express();
 
@@ -11,24 +12,10 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// MongoDB Connection
-mongoose.connect(process.env.MONGODB_URI, {
-  useNewUrlParser: true,
-  useUnifiedTopology: true,
-})
-.then(() => console.log('MongoDB Connected'))
-.catch((err) => console.log('MongoDB Connection Error:', err));
-
-// Routes
-app.use('/api/auth', require('./routes/auth'));
-app.use('/api/users', require('./routes/users'));
-app.use('/api/predict', require('./routes/prediction'));
-app.use('/api/search-history', require('./routes/searchHistory'));
-app.use('/api/saved-areas', require('./routes/savedAreas'));
-
+let dbConnectPromise = null;
+let adminInitPromise = null;
 
 // Create or update the top-level admin user on server start based on .env.
-const User = require('./models/User');
 const migrateRolesAndCreateAdmin = async () => {
   try {
     // Existing records use: super_admin (top level), admin (team level).
@@ -91,7 +78,68 @@ const migrateRolesAndCreateAdmin = async () => {
   }
 };
 
-migrateRolesAndCreateAdmin();
+/** Ensure MongoDB is connected and admin initialization has run once per instance. */
+const connectDB = async () => {
+  if (mongoose.connection.readyState === 1) {
+    if (!adminInitPromise) {
+      adminInitPromise = migrateRolesAndCreateAdmin();
+    }
+    await adminInitPromise;
+    return mongoose.connection;
+  }
 
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+  if (!dbConnectPromise) {
+    if (!process.env.MONGODB_URI) {
+      throw new Error('MONGODB_URI environment variable is not set');
+    }
+    dbConnectPromise = mongoose
+      .connect(process.env.MONGODB_URI, {
+        useNewUrlParser: true,
+        useUnifiedTopology: true,
+      })
+      .then((conn) => {
+        console.log('MongoDB Connected');
+        return conn;
+      })
+      .catch((err) => {
+        dbConnectPromise = null;
+        console.log('MongoDB Connection Error:', err);
+        throw err;
+      });
+  }
+
+  await dbConnectPromise;
+  if (!adminInitPromise) {
+    adminInitPromise = migrateRolesAndCreateAdmin();
+  }
+  await adminInitPromise;
+  return mongoose.connection;
+};
+
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, service: 'prediction-backend' });
+});
+
+app.use('/api', async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Database connection failed' });
+  }
+});
+
+// Routes
+app.use('/api/auth', require('./routes/auth'));
+app.use('/api/users', require('./routes/users'));
+app.use('/api/predict', require('./routes/prediction'));
+app.use('/api/search-history', require('./routes/searchHistory'));
+app.use('/api/saved-areas', require('./routes/savedAreas'));
+
+if (require.main === module) {
+  connectDB().catch(() => {});
+  const PORT = process.env.PORT || 5000;
+  app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+}
+
+module.exports = app;

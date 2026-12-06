@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "MERN Stack Authentication App",
   "main": "index.js",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "start": "node backend/server.js",
     "server": "nodemon backend/server.js",
